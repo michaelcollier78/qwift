@@ -1,0 +1,48 @@
+# Roadmap
+
+Nothing here is checked off until it is merged to `main`. Items under review
+are marked *(in review)*.
+
+## Phase 0: Foundations
+- [ ] Repo skeleton, packaging, CI-less local test setup
+- [ ] Qwen2 / Qwen2.5 / Qwen3 `config.json` parsing and validation *(in review)*
+- [ ] Derived sizes: GQA group size, KV cache bytes per token
+
+## Phase 1: Correct reference model
+- [ ] safetensors weight loading (single file and sharded index), name mapping
+- [ ] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP
+- [ ] Qwen3 per-head QK-norm
+- [ ] Reference forward pass; logits match `transformers` on small checkpoints
+- [ ] Greedy decode loop with a simple contiguous KV cache
+- [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE)
+
+## Phase 2: Serving basics
+- [ ] Sampling: temperature, top-k, top-p, repetition penalty, seeds
+- [ ] Paged KV cache (block table, allocator, prefix reuse)
+- [ ] Continuous batching scheduler (prefill/decode mixing, preemption)
+- [ ] Streaming generation API
+
+## Phase 3: Speed
+- [ ] Profile the reference path, find the real bottlenecks
+- [ ] Triton kernels: paged attention (decode), fused RMSNorm, fused RoPE
+- [ ] CUDA graphs for decode
+- [ ] Chunked prefill
+- [ ] Speculative decoding (draft model, then n-gram / prompt lookup)
+
+## Phase 4: Quantization
+- [ ] int8 weight-only (per-channel)
+- [ ] AWQ (4-bit) loading and dequant-matmul kernel
+- [ ] GPTQ (4-bit) loading
+- [ ] KV cache quantization (fp8 / int8)
+
+## Phase 5: Mixture of experts
+- [ ] Qwen2-MoE / Qwen3-MoE router (top-k, norm_topk_prob)
+- [ ] Shared expert handling
+- [ ] Grouped expert GEMM kernel
+- [ ] Expert-parallel layout (single node)
+
+## Phase 6: Serving and benchmarks
+- [ ] OpenAI-compatible `/v1/chat/completions` and `/v1/completions`
+- [ ] Benchmark harness: throughput and latency vs. Hugging Face `transformers`
+- [ ] Benchmark vs. vLLM on the same hardware, with published methodology
+- [ ] Multi-GPU tensor parallelism
