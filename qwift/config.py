@@ -8,6 +8,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+# Bytes per element for the dtypes a checkpoint or a KV cache may use.
+DTYPE_NBYTES = {
+    "float32": 4,
+    "float16": 2,
+    "bfloat16": 2,
+    "float8_e4m3fn": 1,
+    "float8_e5m2": 1,
+    "int8": 1,
+}
+
 SUPPORTED_MODEL_TYPES = ("qwen2", "qwen3", "qwen2_moe", "qwen3_moe")
 
 # Names in ``architectures`` that can stand in for a missing ``model_type``.
@@ -92,6 +102,64 @@ class QwenConfig:
             and self.sliding_window is not None
             and layer_idx >= self.max_window_layers
         )
+
+    @property
+    def gqa_group_size(self) -> int:
+        """Number of query heads that share each key/value head."""
+        return self.num_attention_heads // self.num_key_value_heads
+
+    @property
+    def q_size(self) -> int:
+        return self.num_attention_heads * self.head_dim
+
+    @property
+    def kv_size(self) -> int:
+        return self.num_key_value_heads * self.head_dim
+
+    @property
+    def has_qk_norm(self) -> bool:
+        """Qwen3 applies RMSNorm to each query/key head before RoPE."""
+        return self.model_type.startswith("qwen3")
+
+    def kv_cache_bytes_per_token(self, dtype: str | None = None) -> int:
+        """Bytes of K and V cache one token occupies across all layers.
+
+        ``dtype`` defaults to the checkpoint's ``torch_dtype``. Sliding-window
+        layers are counted in full, so this is an upper bound for models that
+        enable sliding windows.
+        """
+        return 2 * self.num_hidden_layers * self.kv_size * dtype_nbytes(dtype or self.torch_dtype)
+
+    def kv_cache_bytes(self, num_tokens: int, dtype: str | None = None) -> int:
+        if num_tokens < 0:
+            raise ValueError(f"num_tokens must be non-negative, got {num_tokens}")
+        return num_tokens * self.kv_cache_bytes_per_token(dtype)
+
+    def num_parameters(self) -> int:
+        """Total parameter count implied by the config (embeddings counted once if tied)."""
+        h = self.hidden_size
+        attn = h * self.q_size + 2 * h * self.kv_size + self.q_size * h
+        if self.attention_bias:
+            attn += self.q_size + 2 * self.kv_size
+        if self.has_qk_norm:
+            attn += 2 * self.head_dim
+        dense_mlp = 3 * h * self.intermediate_size
+
+        total = 0
+        for i in range(self.num_hidden_layers):
+            total += attn + 2 * h  # attention plus the two RMSNorm weights
+            if self.is_moe_layer(i):
+                total += h * self.num_experts  # router
+                total += self.num_experts * 3 * h * self.moe_intermediate_size
+                if self.shared_expert_intermediate_size:
+                    total += 3 * h * self.shared_expert_intermediate_size
+                    total += h  # shared expert gate
+            else:
+                total += dense_mlp
+        total += h  # final norm
+        embed = self.vocab_size * h
+        total += embed if self.tie_word_embeddings else 2 * embed
+        return total
 
     def _check_layer(self, layer_idx: int) -> None:
         if not 0 <= layer_idx < self.num_hidden_layers:
@@ -216,6 +284,17 @@ def _resolve_model_type(raw: Mapping[str, Any]) -> str:
             f"unsupported model_type {model_type!r}; expected one of {SUPPORTED_MODEL_TYPES}"
         )
     return model_type
+
+
+def dtype_nbytes(dtype: str | None) -> int:
+    """Size in bytes of one element of ``dtype`` (``"bfloat16"``, ``"torch.float16"``, ...)."""
+    if dtype is None:
+        raise ConfigError("dtype is not given and the config has no torch_dtype")
+    name = dtype.removeprefix("torch.")
+    try:
+        return DTYPE_NBYTES[name]
+    except KeyError:
+        raise ConfigError(f"unknown dtype {dtype!r}") from None
 
 
 def _normalize_rope_scaling(value: Any) -> dict[str, Any] | None:

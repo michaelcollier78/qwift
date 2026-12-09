@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from qwift.config import ConfigError, QwenConfig
+from qwift.config import ConfigError, QwenConfig, dtype_nbytes
 
 # Trimmed copies of the published configs; only fields qwift reads are kept.
 QWEN25_0_5B = {
@@ -268,3 +268,67 @@ def test_sliding_window_layers():
 def test_sliding_window_enabled_without_size_rejected():
     with pytest.raises(ConfigError, match="sliding_window"):
         QwenConfig.from_dict({**QWEN25_0_5B, "use_sliding_window": True})
+
+
+def test_gqa_group_size():
+    assert QwenConfig.from_dict(QWEN25_0_5B).gqa_group_size == 7
+    assert QwenConfig.from_dict(QWEN3_0_6B).gqa_group_size == 2
+    assert QwenConfig.from_dict(QWEN3_30B_A3B).gqa_group_size == 8
+
+
+def test_projection_sizes():
+    cfg = QwenConfig.from_dict(QWEN3_0_6B)
+    assert cfg.q_size == 16 * 128
+    assert cfg.kv_size == 8 * 128
+
+
+def test_kv_cache_bytes_per_token():
+    cfg = QwenConfig.from_dict(QWEN25_0_5B)
+    # 2 (K and V) * 24 layers * (2 kv heads * 64) * 2 bytes (bf16)
+    assert cfg.kv_cache_bytes_per_token() == 2 * 24 * 128 * 2 == 12288
+    assert cfg.kv_cache_bytes_per_token("float32") == 2 * cfg.kv_cache_bytes_per_token()
+    assert cfg.kv_cache_bytes_per_token("torch.float16") == 12288
+    assert cfg.kv_cache_bytes_per_token("int8") == 6144
+
+
+def test_kv_cache_bytes_for_context():
+    cfg = QwenConfig.from_dict(QWEN3_30B_A3B)
+    # 2 * 48 layers * (4 * 128) * 2 bytes = 96 KiB per token
+    assert cfg.kv_cache_bytes_per_token("bfloat16") == 98304
+    assert cfg.kv_cache_bytes(4096, "bfloat16") == 4096 * 98304
+    assert cfg.kv_cache_bytes(0, "bfloat16") == 0
+    with pytest.raises(ValueError):
+        cfg.kv_cache_bytes(-1, "bfloat16")
+
+
+def test_kv_cache_dtype_required_when_config_has_none():
+    raw = {k: v for k, v in QWEN25_0_5B.items() if k != "torch_dtype"}
+    cfg = QwenConfig.from_dict(raw)
+    with pytest.raises(ConfigError, match="dtype"):
+        cfg.kv_cache_bytes_per_token()
+    assert cfg.kv_cache_bytes_per_token("bfloat16") == 12288
+
+
+def test_dtype_nbytes():
+    assert dtype_nbytes("float32") == 4
+    assert dtype_nbytes("torch.bfloat16") == 2
+    assert dtype_nbytes("float8_e4m3fn") == 1
+    with pytest.raises(ConfigError, match="unknown dtype"):
+        dtype_nbytes("float64x")
+
+
+# Totals as reported for the released checkpoints (all parameters, with tied
+# embeddings counted once).
+def test_num_parameters_dense():
+    assert QwenConfig.from_dict(QWEN25_0_5B).num_parameters() == 494_032_768
+    assert QwenConfig.from_dict(QWEN3_0_6B).num_parameters() == 596_049_920
+
+
+def test_num_parameters_moe():
+    assert QwenConfig.from_dict(QWEN3_30B_A3B).num_parameters() == 30_532_122_624
+
+
+def test_qk_norm_only_on_qwen3():
+    assert QwenConfig.from_dict(QWEN3_0_6B).has_qk_norm
+    assert QwenConfig.from_dict(QWEN3_30B_A3B).has_qk_norm
+    assert not QwenConfig.from_dict(QWEN25_0_5B).has_qk_norm
