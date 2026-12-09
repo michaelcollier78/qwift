@@ -8,12 +8,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-SUPPORTED_MODEL_TYPES = ("qwen2", "qwen3")
+SUPPORTED_MODEL_TYPES = ("qwen2", "qwen3", "qwen2_moe", "qwen3_moe")
 
 # Names in ``architectures`` that can stand in for a missing ``model_type``.
 _ARCH_TO_MODEL_TYPE = {
     "Qwen2ForCausalLM": "qwen2",
     "Qwen3ForCausalLM": "qwen3",
+    "Qwen2MoeForCausalLM": "qwen2_moe",
+    "Qwen3MoeForCausalLM": "qwen3_moe",
 }
 
 
@@ -23,7 +25,10 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class QwenConfig:
-    """Architecture hyper-parameters of a dense Qwen2 / Qwen2.5 / Qwen3 model.
+    """Architecture hyper-parameters of a Qwen2 / Qwen2.5 / Qwen3 model.
+
+    Covers the dense models and the sparse MoE variants (``qwen2_moe``,
+    ``qwen3_moe``). The MoE fields are zero / empty on dense models.
 
     Field names follow the Hugging Face ``config.json`` keys so that a config
     can be compared against ``transformers`` field by field.
@@ -43,6 +48,111 @@ class QwenConfig:
     tie_word_embeddings: bool
     attention_bias: bool
     torch_dtype: str | None = None
+    # Parsed ``rope_scaling``; the scheme name is normalised to ``rope_type``.
+    rope_scaling: dict[str, Any] | None = None
+    # Sliding-window attention. ``sliding_window`` is the raw value from the
+    # config; it only takes effect when ``use_sliding_window`` is true.
+    use_sliding_window: bool = False
+    sliding_window: int | None = None
+    max_window_layers: int = 0
+    # Mixture of experts.
+    num_experts: int = 0
+    num_experts_per_tok: int = 0
+    moe_intermediate_size: int = 0
+    shared_expert_intermediate_size: int = 0
+    norm_topk_prob: bool = False
+    decoder_sparse_step: int = 1
+    mlp_only_layers: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        self.validate()
+
+    @property
+    def is_moe(self) -> bool:
+        return self.num_experts > 0
+
+    def is_moe_layer(self, layer_idx: int) -> bool:
+        """Whether layer ``layer_idx`` uses a sparse MoE block instead of a dense MLP."""
+        self._check_layer(layer_idx)
+        return (
+            self.is_moe
+            and layer_idx not in self.mlp_only_layers
+            and (layer_idx + 1) % self.decoder_sparse_step == 0
+        )
+
+    def uses_sliding_window(self, layer_idx: int) -> bool:
+        """Whether layer ``layer_idx`` attends over a sliding window only.
+
+        Follows the Hugging Face convention: when sliding windows are enabled,
+        layers at or above ``max_window_layers`` use them.
+        """
+        self._check_layer(layer_idx)
+        return (
+            self.use_sliding_window
+            and self.sliding_window is not None
+            and layer_idx >= self.max_window_layers
+        )
+
+    def _check_layer(self, layer_idx: int) -> None:
+        if not 0 <= layer_idx < self.num_hidden_layers:
+            raise IndexError(f"layer index {layer_idx} out of range")
+
+    def validate(self) -> None:
+        for name in (
+            "vocab_size",
+            "hidden_size",
+            "intermediate_size",
+            "num_hidden_layers",
+            "num_attention_heads",
+            "num_key_value_heads",
+            "head_dim",
+            "max_position_embeddings",
+        ):
+            if getattr(self, name) <= 0:
+                raise ConfigError(f"{name} must be positive, got {getattr(self, name)}")
+        if self.num_attention_heads % self.num_key_value_heads != 0:
+            raise ConfigError(
+                f"num_attention_heads ({self.num_attention_heads}) must be a multiple of "
+                f"num_key_value_heads ({self.num_key_value_heads})"
+            )
+        if (
+            self.model_type in ("qwen2", "qwen2_moe")
+            and self.hidden_size % self.num_attention_heads
+        ):
+            raise ConfigError(
+                f"hidden_size ({self.hidden_size}) is not divisible by "
+                f"num_attention_heads ({self.num_attention_heads})"
+            )
+        if self.head_dim % 2 != 0:
+            raise ConfigError(f"head_dim must be even for rotary embeddings, got {self.head_dim}")
+        if self.rms_norm_eps <= 0:
+            raise ConfigError(f"rms_norm_eps must be positive, got {self.rms_norm_eps}")
+        if self.rope_theta <= 0:
+            raise ConfigError(f"rope_theta must be positive, got {self.rope_theta}")
+        if self.use_sliding_window and not self.sliding_window:
+            raise ConfigError("use_sliding_window is set but sliding_window is missing")
+        if self.sliding_window is not None and self.sliding_window <= 0:
+            raise ConfigError(f"sliding_window must be positive, got {self.sliding_window}")
+        if self.rope_scaling is not None and "rope_type" not in self.rope_scaling:
+            raise ConfigError("rope_scaling must name a scheme via 'rope_type' or 'type'")
+
+        if self.model_type.endswith("_moe") != self.is_moe:
+            raise ConfigError(
+                f"model_type {self.model_type!r} does not match num_experts={self.num_experts}"
+            )
+        if self.is_moe:
+            if not 0 < self.num_experts_per_tok <= self.num_experts:
+                raise ConfigError(
+                    f"num_experts_per_tok ({self.num_experts_per_tok}) must be in "
+                    f"[1, num_experts={self.num_experts}]"
+                )
+            if self.moe_intermediate_size <= 0:
+                raise ConfigError("moe_intermediate_size is required when num_experts > 0")
+            if self.decoder_sparse_step <= 0:
+                raise ConfigError("decoder_sparse_step must be positive")
+            bad = [i for i in self.mlp_only_layers if not 0 <= i < self.num_hidden_layers]
+            if bad:
+                raise ConfigError(f"mlp_only_layers has out-of-range entries: {bad}")
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> QwenConfig:
@@ -54,7 +164,10 @@ class QwenConfig:
             kv_heads = heads
         head_dim = raw.get("head_dim")
         if head_dim is None:
-            head_dim = hidden // heads
+            head_dim = hidden // heads if heads > 0 else 0
+
+        sliding_window = raw.get("sliding_window")
+        num_experts = int(raw.get("num_experts") or 0)
 
         return cls(
             model_type=model_type,
@@ -69,9 +182,20 @@ class QwenConfig:
             rms_norm_eps=float(raw.get("rms_norm_eps", 1e-6)),
             rope_theta=float(raw.get("rope_theta", 10000.0)),
             tie_word_embeddings=bool(raw.get("tie_word_embeddings", False)),
-            # Qwen2 always has biases on the q/k/v projections; Qwen3 made it a flag.
-            attention_bias=bool(raw.get("attention_bias", model_type == "qwen2")),
+            # Qwen2 (incl. MoE) always has biases on the q/k/v projections; Qwen3 made it a flag.
+            attention_bias=bool(raw.get("attention_bias", model_type.startswith("qwen2"))),
             torch_dtype=raw.get("torch_dtype") or raw.get("dtype"),
+            rope_scaling=_normalize_rope_scaling(raw.get("rope_scaling")),
+            use_sliding_window=bool(raw.get("use_sliding_window", False)),
+            sliding_window=None if sliding_window is None else int(sliding_window),
+            max_window_layers=int(raw.get("max_window_layers") or 0),
+            num_experts=num_experts,
+            num_experts_per_tok=int(raw.get("num_experts_per_tok") or 0),
+            moe_intermediate_size=int(raw.get("moe_intermediate_size") or 0),
+            shared_expert_intermediate_size=int(raw.get("shared_expert_intermediate_size") or 0),
+            norm_topk_prob=bool(raw.get("norm_topk_prob", False)),
+            decoder_sparse_step=int(raw.get("decoder_sparse_step") or 1),
+            mlp_only_layers=tuple(int(i) for i in raw.get("mlp_only_layers") or ()),
         )
 
     @classmethod
@@ -92,6 +216,20 @@ def _resolve_model_type(raw: Mapping[str, Any]) -> str:
             f"unsupported model_type {model_type!r}; expected one of {SUPPORTED_MODEL_TYPES}"
         )
     return model_type
+
+
+def _normalize_rope_scaling(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"rope_scaling must be an object, got {value!r}")
+    out = dict(value)
+    # Older configs say "type", newer ones "rope_type".
+    if "rope_type" not in out and "type" in out:
+        out["rope_type"] = out.pop("type")
+    else:
+        out.pop("type", None)
+    return out
 
 
 def _require_int(raw: Mapping[str, Any], key: str) -> int:
