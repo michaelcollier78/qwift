@@ -317,11 +317,25 @@ def test_dtype_nbytes():
         dtype_nbytes("float64x")
 
 
-# Totals as reported for the released checkpoints (all parameters, with tied
-# embeddings counted once).
+# Unique parameter counts, checked against the safetensors totals on the Hub.
+# Qwen2.5-0.5B and Qwen3-30B-A3B match the Hub total exactly. The Qwen3-0.6B
+# checkpoint stores an lm_head.weight copy even though tie_word_embeddings is
+# true, so the Hub reports 751,632,384 = 596,049,920 + vocab_size * hidden_size.
 def test_num_parameters_dense():
     assert QwenConfig.from_dict(QWEN25_0_5B).num_parameters() == 494_032_768
     assert QwenConfig.from_dict(QWEN3_0_6B).num_parameters() == 596_049_920
+
+
+def test_num_parameters_qwen3_0_6b_stored_lm_head():
+    cfg = QwenConfig.from_dict(QWEN3_0_6B)
+    stored = cfg.num_parameters() + cfg.vocab_size * cfg.hidden_size
+    assert stored == 751_632_384
+
+
+def test_num_parameters_untied_adds_lm_head():
+    tied = QwenConfig.from_dict(QWEN3_0_6B)
+    untied = QwenConfig.from_dict({**QWEN3_0_6B, "tie_word_embeddings": False})
+    assert untied.num_parameters() - tied.num_parameters() == tied.vocab_size * tied.hidden_size
 
 
 def test_num_parameters_moe():
