@@ -4,12 +4,12 @@ Nothing here is checked off until it is merged to `main`. Items under review
 are marked *(in review)*.
 
 ## Phase 0: Foundations
-- [ ] Repo skeleton, packaging, CI-less local test setup
-- [ ] Qwen2 / Qwen2.5 / Qwen3 `config.json` parsing and validation *(in review)*
-- [ ] Derived sizes: GQA group size, KV cache bytes per token
+- [x] Repo skeleton, packaging, CI-less local test setup
+- [x] Qwen2 / Qwen2.5 / Qwen3 `config.json` parsing and validation (#1)
+- [x] Derived sizes: GQA group size, KV cache bytes per token (#1)
 
 ## Phase 1: Correct reference model
-- [ ] safetensors weight loading (single file and sharded index), name mapping
+- [ ] safetensors weight loading (single file and sharded index), name mapping *(in review)*
 - [ ] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP
 - [ ] Qwen3 per-head QK-norm
 - [ ] Reference forward pass; logits match `transformers` on small checkpoints
