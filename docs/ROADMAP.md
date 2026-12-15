@@ -10,9 +10,9 @@ are marked *(in review)*.
 
 ## Phase 1: Correct reference model
 - [x] safetensors weight loading (single file and sharded index), name mapping (#3)
-- [ ] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP *(in review)*
-- [ ] Qwen3 per-head QK-norm *(in review)*
-- [ ] Reference forward pass; logits match `transformers` on small checkpoints
+- [x] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP (#4)
+- [x] Qwen3 per-head QK-norm (#4)
+- [ ] Reference forward pass; logits match `transformers` on small checkpoints *(in review)*
 - [ ] Greedy decode loop with a simple contiguous KV cache
 - [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE)
 
