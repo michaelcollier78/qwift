@@ -9,9 +9,9 @@ are marked *(in review)*.
 - [x] Derived sizes: GQA group size, KV cache bytes per token (#1)
 
 ## Phase 1: Correct reference model
-- [ ] safetensors weight loading (single file and sharded index), name mapping *(in review)*
-- [ ] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP
-- [ ] Qwen3 per-head QK-norm
+- [x] safetensors weight loading (single file and sharded index), name mapping (#3)
+- [ ] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP *(in review)*
+- [ ] Qwen3 per-head QK-norm *(in review)*
 - [ ] Reference forward pass; logits match `transformers` on small checkpoints
 - [ ] Greedy decode loop with a simple contiguous KV cache
 - [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE)
