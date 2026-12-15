@@ -5,7 +5,8 @@ from qwift.config import QwenConfig
 from qwift.layers import linear, rms_norm, self_attention, swiglu_mlp
 from qwift.model import decoder_layer, forward, hidden_states
 from qwift.rope import rope_cos_sin, rope_inv_freq_for_config
-from qwift.weights import expected_weight_shapes
+from qwift.safetensors_io import bf16_to_float32, float32_to_bf16, save_file
+from qwift.weights import expected_weight_shapes, load_checkpoint
 
 BASE = {
     "vocab_size": 48,
@@ -28,6 +29,11 @@ QWEN2 = {
     "max_window_layers": 1,
 }
 QWEN3 = {**BASE, "model_type": "qwen3", "head_dim": 16, "tie_word_embeddings": False}
+QWEN3_YARN = {
+    **QWEN3,
+    "tie_word_embeddings": True,
+    "rope_scaling": {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 16},
+}
 
 IDS = np.array([3, 17, 0, 42, 8, 8, 25, 11, 47, 5])
 
@@ -144,3 +150,59 @@ def test_bad_input_ids(ids, err):
     cfg = QwenConfig.from_dict(QWEN3)
     with pytest.raises(err):
         forward(tiny_weights(cfg, 0), cfg, ids)
+
+
+# Reference values from transformers 5.27.1 (Qwen2ForCausalLM / Qwen3ForCausalLM,
+# eager attention, float32 on CPU) loaded with tiny_weights(cfg, seed) and run on
+# IDS. qwift matched them to within 2.3e-6 on logits of magnitude ~4. Pinned here
+# so the check runs without torch.
+GOLDEN = {
+    "qwen2": (
+        QWEN2,
+        0,
+        [0.7864109, 0.29557, -0.3571162, 0.3213466, 2.574016, -0.02403375, 1.896234, -0.6365128],
+        [42, 42, 42, 40, 1, 1, 34, 6, 35, 12],
+    ),
+    "qwen3": (
+        QWEN3,
+        1,
+        [-0.2263679, -1.25515, -1.667664, 0.699138, 1.448987, 0.9715271, -1.444191, 0.05878702],
+        [25, 25, 25, 25, 40, 40, 40, 40, 40, 46],
+    ),
+    "qwen3_yarn": (
+        QWEN3_YARN,
+        2,
+        [0.3361707, 0.6460535, 0.9869587, -3.097787, -0.588981, 0.6971126, -1.458104, 2.410665],
+        [18, 14, 17, 47, 20, 36, 13, 15, 13, 7],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GOLDEN))
+def test_logits_match_transformers(case):
+    raw, seed, last_row, argmax = GOLDEN[case]
+    cfg = QwenConfig.from_dict(raw)
+    logits = forward(tiny_weights(cfg, seed), cfg, IDS)
+    np.testing.assert_allclose(logits[-1, :8], last_row, rtol=1e-5, atol=2e-5)
+    assert logits.argmax(-1).tolist() == argmax
+
+
+def test_bf16_checkpoint_end_to_end(tmp_path):
+    cfg = QwenConfig.from_dict(QWEN3)
+    w = tiny_weights(cfg, 4)
+    bits = {name: float32_to_bf16(arr) for name, arr in w.items()}
+    save_file({name: ("BF16", b) for name, b in bits.items()}, tmp_path / "model.safetensors")
+    ckpt = load_checkpoint(tmp_path, cfg)
+
+    # Same numbers as running on the bf16-rounded weights directly.
+    rounded = {name: bf16_to_float32(b) for name, b in bits.items()}
+    np.testing.assert_array_equal(forward(ckpt, cfg, IDS), forward(rounded, cfg, IDS))
+    # And close to the float32 original: bf16 keeps ~3 significant digits.
+    np.testing.assert_allclose(forward(ckpt, cfg, IDS), forward(w, cfg, IDS), atol=0.1)
+
+
+def test_raw_bf16_bits_without_tag_are_rejected():
+    cfg = QwenConfig.from_dict(QWEN3)
+    w = {name: float32_to_bf16(arr) for name, arr in tiny_weights(cfg, 0).items()}
+    with pytest.raises(TypeError, match="BF16"):
+        forward(w, cfg, IDS)
