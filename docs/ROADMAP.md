@@ -12,8 +12,8 @@ are marked *(in review)*.
 - [x] safetensors weight loading (single file and sharded index), name mapping (#3)
 - [x] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP (#4)
 - [x] Qwen3 per-head QK-norm (#4)
-- [ ] Reference forward pass; logits match `transformers` on small checkpoints *(in review)*
-- [ ] Greedy decode loop with a simple contiguous KV cache
+- [x] Reference forward pass; logits match `transformers` on small checkpoints (#5)
+- [ ] Greedy decode loop with a simple contiguous KV cache *(in review)*
 - [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE)
 
 ## Phase 2: Serving basics
