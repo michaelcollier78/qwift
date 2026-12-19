@@ -14,11 +14,15 @@ Conventions:
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from qwift.config import QwenConfig
 from qwift.rope import apply_rope
+
+if TYPE_CHECKING:
+    from qwift.kv_cache import KVCache
 
 
 def linear(x: np.ndarray, weight: np.ndarray, bias: np.ndarray | None = None) -> np.ndarray:
@@ -121,6 +125,7 @@ def self_attention(
     cos: np.ndarray,
     sin: np.ndarray,
     layer_idx: int = 0,
+    kv_cache: KVCache | None = None,
 ) -> np.ndarray:
     """Full Qwen2/Qwen3 attention block for ``x`` of shape ``[seq, hidden]``.
 
@@ -129,7 +134,9 @@ def self_attention(
     biases to q/k/v (``attention_bias``); Qwen3 instead RMS-normalises each
     query and key head over ``head_dim`` before the rotary embedding.
     ``cos``/``sin`` come from :func:`qwift.rope.rope_cos_sin` for the
-    sequence positions.
+    positions of ``x``. With ``kv_cache`` the rotated keys and values of ``x``
+    are appended to the cache for ``layer_idx`` and the queries attend over
+    every cached position (the caller advances the cache after the last layer).
     """
     seq = x.shape[0]
     d = cfg.head_dim
@@ -145,6 +152,9 @@ def self_attention(
         k = rms_norm(k, weights["k_norm.weight"], cfg.rms_norm_eps)
     q = apply_rope(q, cos, sin)
     k = apply_rope(k, cos, sin)
+
+    if kv_cache is not None:
+        k, v = kv_cache.update(layer_idx, k, v)
 
     window = cfg.sliding_window if cfg.uses_sliding_window(layer_idx) else None
     out = gqa_attention(q, k, v, scale=d**-0.5, sliding_window=window)
