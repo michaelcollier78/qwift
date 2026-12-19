@@ -13,8 +13,8 @@ are marked *(in review)*.
 - [x] RMSNorm, rotary embeddings (incl. `rope_scaling` variants such as YaRN), GQA attention, SwiGLU MLP (#4)
 - [x] Qwen3 per-head QK-norm (#4)
 - [x] Reference forward pass; logits match `transformers` on small checkpoints (#5)
-- [ ] Greedy decode loop with a simple contiguous KV cache *(in review)*
-- [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE)
+- [x] Greedy decode loop with a simple contiguous KV cache (#7)
+- [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE) *(in review)*
 
 ## Phase 2: Serving basics
 - [ ] Sampling: temperature, top-k, top-p, repetition penalty, seeds
