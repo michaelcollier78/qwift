@@ -14,7 +14,8 @@ dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 torch = ["torch>=2.2"]
-dev = ["pytest>=7.4", "ruff>=0.4"]
+tokenizer = ["tokenizers>=0.19,<1"]
+dev = ["pytest>=7.4", "ruff>=0.4", "tokenizers>=0.19,<1"]
 
 [tool.setuptools.packages.find]
 include = ["qwift*"]
