@@ -14,10 +14,10 @@ are marked *(in review)*.
 - [x] Qwen3 per-head QK-norm (#4)
 - [x] Reference forward pass; logits match `transformers` on small checkpoints (#5)
 - [x] Greedy decode loop with a simple contiguous KV cache (#7)
-- [ ] Tokenizer integration (reuse `tokenizers`, no custom BPE) *(in review)*
+- [x] Tokenizer integration (reuse `tokenizers`, no custom BPE) (#8)
 
 ## Phase 2: Serving basics
-- [ ] Sampling: temperature, top-k, top-p, repetition penalty, seeds
+- [ ] Sampling: temperature, top-k, top-p, repetition penalty, seeds *(in review)*
 - [ ] Paged KV cache (block table, allocator, prefix reuse)
 - [ ] Continuous batching scheduler (prefill/decode mixing, preemption)
 - [ ] Streaming generation API
