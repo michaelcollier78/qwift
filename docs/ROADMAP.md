@@ -17,8 +17,8 @@ are marked *(in review)*.
 - [x] Tokenizer integration (reuse `tokenizers`, no custom BPE) (#8)
 
 ## Phase 2: Serving basics
-- [ ] Sampling: temperature, top-k, top-p, repetition penalty, seeds *(in review)*
-- [ ] Paged KV cache (block table, allocator, prefix reuse)
+- [x] Sampling: temperature, top-k, top-p, repetition penalty, seeds (#9)
+- [ ] Paged KV cache (block table, allocator, prefix reuse) *(in review)*
 - [ ] Continuous batching scheduler (prefill/decode mixing, preemption)
 - [ ] Streaming generation API
 
