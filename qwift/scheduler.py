@@ -394,18 +394,32 @@ class Engine:
             self._sample(req, out)
         return out
 
+    @property
+    def has_unreported_finished(self) -> bool:
+        """True if a request finished between steps and the next step has yet to report it."""
+        return bool(self._finished_between_steps)
+
+    def checked_step(self, steps_done: int = 0, max_steps: int | None = None) -> StepOutput:
+        """Run :meth:`step`, raising ``RuntimeError`` when no further progress is possible.
+
+        Raises if ``steps_done`` already reached ``max_steps``, or if the step
+        left requests waiting with nothing running and nothing computed.
+        """
+        if max_steps is not None and steps_done >= max_steps:
+            raise RuntimeError(f"requests still unfinished after {max_steps} steps")
+        before = self._progress()
+        out = self.step()
+        if self.has_unfinished and self._progress() == before and not self.scheduler.running:
+            waiting = [r.request_id for r in self.scheduler.waiting]
+            raise RuntimeError(f"no progress possible for waiting requests {waiting}")
+        return out
+
     def run(self, max_steps: int | None = None) -> list[Request]:
         """Step until every request has finished; return all requests in arrival order."""
         steps = 0
         while self.has_unfinished:
-            if max_steps is not None and steps >= max_steps:
-                raise RuntimeError(f"requests still unfinished after {max_steps} steps")
-            before = self._progress()
-            self.step()
+            self.checked_step(steps, max_steps)
             steps += 1
-            if self.has_unfinished and self._progress() == before and not self.scheduler.running:
-                waiting = [r.request_id for r in self.scheduler.waiting]
-                raise RuntimeError(f"no progress possible for waiting requests {waiting}")
         return sorted(self.requests.values(), key=lambda r: r.arrival)
 
     def _progress(self) -> tuple[int, int]:
