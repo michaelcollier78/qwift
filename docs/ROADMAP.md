@@ -18,8 +18,8 @@ are marked *(in review)*.
 
 ## Phase 2: Serving basics
 - [x] Sampling: temperature, top-k, top-p, repetition penalty, seeds (#9)
-- [ ] Paged KV cache (block table, allocator, prefix reuse) *(in review)*
-- [ ] Continuous batching scheduler (prefill/decode mixing, preemption)
+- [x] Paged KV cache (block table, allocator, prefix reuse) (#10)
+- [ ] Continuous batching scheduler (prefill/decode mixing, preemption) *(in review)*
 - [ ] Streaming generation API
 
 ## Phase 3: Speed
