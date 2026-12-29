@@ -209,7 +209,9 @@ def test_zero_max_new_tokens_finishes_immediately():
     assert req.output_ids == []
     assert not engine.has_unfinished
     out = engine.step()
-    assert out.scheduled == [] and out.finished == []
+    assert out.scheduled == [] and out.new_tokens == {}
+    assert out.finished == [req]  # reported once, by the next step
+    assert engine.step().finished == []
     assert pool.num_free_blocks == pool.num_blocks
 
 
@@ -313,3 +315,99 @@ def test_public_exports():
     ]:
         assert getattr(qwift, name) is not None
         assert name in dir(qwift)
+
+
+# --- per-step token deltas and abort -------------------------------------------
+
+
+def collect_deltas(engine, max_steps=500):
+    deltas, preempted = {}, 0
+    for _ in range(max_steps):
+        if not engine.has_unfinished:
+            break
+        out = engine.step()
+        preempted += len(out.preempted)
+        for rid, toks in out.new_tokens.items():
+            assert len(toks) == 1  # one sampled token per request per step
+            deltas.setdefault(rid, []).extend(toks)
+    return deltas, preempted
+
+
+def test_new_tokens_rebuild_outputs_even_with_preemption():
+    w, cfg, pool, engine = setup(num_blocks=9, block_size=2)
+    for i in range(3):
+        engine.add_request(prompt(5, i), 8, SAMPLED if i == 1 else None, request_id=f"r{i}")
+    deltas, preempted = collect_deltas(engine)
+    assert preempted > 0
+    assert deltas == outputs(engine)
+    np.testing.assert_array_equal(deltas["r0"], greedy_generate(w, cfg, prompt(5, 0), 8))
+    np.testing.assert_array_equal(deltas["r1"], generate(w, cfg, prompt(5, 1), 8, SAMPLED))
+
+
+def test_abort_running_request_frees_blocks_and_keeps_tokens():
+    w, cfg, pool, engine = setup(num_blocks=32, block_size=4)
+    a = engine.add_request(prompt(6), 20, request_id="a")
+    b = engine.add_request(prompt(5, 3), 6, request_id="b")
+    for _ in range(4):
+        engine.step()
+    assert a.status is RequestStatus.RUNNING and len(a.output_ids) == 4
+    kept = list(a.output_ids)
+    free_before = pool.num_free_blocks
+
+    assert engine.abort("a") is True
+    assert a.finished and a.finish_reason is FinishReason.ABORT
+    assert a.seq is None and a.output_ids == kept
+    assert pool.num_free_blocks > free_before
+    assert engine.abort("a") is False
+
+    out = engine.step()
+    assert out.finished[0] is a
+    assert "a" not in out.new_tokens and "a" not in [s.request_id for s in out.scheduled]
+    engine.run()
+    np.testing.assert_array_equal(b.output_ids, greedy_generate(w, cfg, prompt(5, 3), 6))
+    assert pool.num_free_blocks == pool.num_blocks
+
+
+def test_abort_waiting_and_preempted_requests():
+    w, cfg, pool, engine = setup(config=SchedulerConfig(max_running_seqs=1))
+    engine.add_request(prompt(4), 3, request_id="a")
+    waiting = engine.add_request(prompt(4, 1), 3, request_id="b")
+    engine.step()
+    assert waiting.status is RequestStatus.WAITING
+    assert engine.abort("b")
+    assert waiting not in engine.scheduler.waiting and waiting.output_ids == []
+    engine.run()
+    assert engine.get_request("a").finish_reason is FinishReason.LENGTH
+
+    w, cfg, pool, engine = setup(num_blocks=9, block_size=2)
+    for i in range(3):
+        engine.add_request(prompt(5, i), 8, request_id=f"r{i}")
+    victim = None
+    for _ in range(100):
+        out = engine.step()
+        if out.preempted:
+            victim = engine.get_request(out.preempted[0])
+            break
+    assert victim is not None and victim.status is RequestStatus.PREEMPTED
+    assert engine.abort(victim.request_id)
+    assert victim not in engine.scheduler.waiting and victim.finish_reason is FinishReason.ABORT
+    engine.run()
+    for r in engine.requests.values():
+        if r is not victim:
+            np.testing.assert_array_equal(
+                r.output_ids, greedy_generate(w, cfg, np.array(r.prompt_ids), 8)
+            )
+    assert pool.num_free_blocks == pool.num_blocks
+
+
+def test_abort_everything_and_unknown_id():
+    _, _, pool, engine = setup()
+    engine.add_request(prompt(3), 5, request_id="a")
+    engine.add_request(prompt(3, 1), 5, request_id="b")
+    engine.step()
+    assert engine.abort("a") and engine.abort("b")
+    assert not engine.has_unfinished
+    assert [r.request_id for r in engine.run()] == ["a", "b"]
+    assert pool.num_free_blocks == pool.num_blocks
+    with pytest.raises(KeyError):
+        engine.abort("nope")

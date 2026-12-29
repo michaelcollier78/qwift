@@ -12,9 +12,9 @@ Lifecycle
     and gets a :class:`~qwift.paged_cache.PagedSequence`. When it stops it is
     ``FINISHED`` with a :class:`FinishReason`: ``EOS`` (a token from the
     engine's ``eos_token_id``), ``STOP`` (a token from the request's
-    ``stop_token_ids``) or ``LENGTH`` (``max_new_tokens`` reached). A running
-    request that loses its blocks to preemption becomes ``PREEMPTED`` and waits
-    to be admitted again.
+    ``stop_token_ids``), ``LENGTH`` (``max_new_tokens`` reached) or ``ABORT``
+    (:meth:`Engine.abort` was called). A running request that loses its blocks
+    to preemption becomes ``PREEMPTED`` and waits to be admitted again.
 
 Scheduling
     Running sequences go first, oldest admission first, so that work already
@@ -73,6 +73,7 @@ class FinishReason(Enum):
     EOS = "eos"
     STOP = "stop"
     LENGTH = "length"
+    ABORT = "abort"
 
 
 class RequestTooLongError(ValueError):
@@ -162,14 +163,19 @@ class ScheduledItem:
 class StepOutput:
     """What one engine step did.
 
-    ``scheduled`` lists the work in execution order, ``num_tokens`` is the
-    total number of tokens that went through the model, ``finished`` holds the
-    requests that finished in this step (in the order they finished), and
-    ``preempted`` the ids of requests preempted in this step.
+    ``scheduled`` lists the work in execution order and ``num_tokens`` is the
+    total number of tokens that went through the model. ``new_tokens`` maps
+    each request that generated tokens in this step to those tokens, in the
+    order the requests sampled them. ``finished`` holds the requests that
+    finished since the previous step, in the order they finished: requests that
+    were aborted or added with ``max_new_tokens=0`` between steps come first,
+    then the ones that finished while the step ran. ``preempted`` holds the ids
+    of requests preempted in this step.
     """
 
     scheduled: list[ScheduledItem] = field(default_factory=list)
     num_tokens: int = 0
+    new_tokens: dict[str, list[int]] = field(default_factory=dict)
     finished: list[Request] = field(default_factory=list)
     preempted: list[str] = field(default_factory=list)
 
@@ -246,11 +252,14 @@ class Scheduler:
         return max(others, key=lambda r: r.admitted_at)
 
     def finish(self, request: Request, reason: FinishReason) -> None:
+        """Mark ``request`` finished, wherever it is, and release its blocks."""
         if request.seq is not None:
             request.seq.free()
             request.seq = None
         if request in self.running:
             self.running.remove(request)
+        elif request in self.waiting:
+            self.waiting.remove(request)
         request.status = RequestStatus.FINISHED
         request.finish_reason = reason
 
@@ -279,6 +288,8 @@ class Engine:
         self.requests: dict[str, Request] = {}
         self._arrivals = 0
         self._auto_id = 0
+        # Requests that finished between steps; reported by the next step.
+        self._finished_between_steps: list[Request] = []
 
     # --- requests -----------------------------------------------------------
 
@@ -334,12 +345,29 @@ class Engine:
         if max_new_tokens == 0:
             req.status = RequestStatus.FINISHED
             req.finish_reason = FinishReason.LENGTH
+            self._finished_between_steps.append(req)
         else:
             self.scheduler.add(req)
         return req
 
     def get_request(self, request_id: str) -> Request:
         return self.requests[request_id]
+
+    def abort(self, request_id: str) -> bool:
+        """Stop a request now and free its blocks.
+
+        Works for waiting, preempted and running requests; the tokens generated
+        so far stay in ``output_ids`` and the request finishes with
+        :attr:`FinishReason.ABORT`. It is reported in the ``finished`` list of
+        the next :meth:`step`. Returns False if the request had already
+        finished. Raises ``KeyError`` for an unknown id.
+        """
+        req = self.requests[request_id]
+        if req.finished:
+            return False
+        self.scheduler.finish(req, FinishReason.ABORT)
+        self._finished_between_steps.append(req)
+        return True
 
     @property
     def has_unfinished(self) -> bool:
@@ -349,7 +377,8 @@ class Engine:
 
     def step(self) -> StepOutput:
         """Run one scheduling step and return what it did."""
-        out = StepOutput()
+        out = StepOutput(finished=self._finished_between_steps)
+        self._finished_between_steps = []
         plan = self.scheduler.schedule()
         for req, num_tokens in plan:
             if req.status is not RequestStatus.RUNNING:
@@ -427,6 +456,7 @@ class Engine:
         seen = np.array(req.token_ids, dtype=np.int64)
         token = sample_from_logits(logits, req.sampling_params, req.rng, seen)
         req.output_ids.append(token)
+        out.new_tokens.setdefault(req.request_id, []).append(token)
 
         if token in self.eos_token_ids:
             self._finish(req, FinishReason.EOS, out)
