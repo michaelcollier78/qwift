@@ -7,7 +7,9 @@ __version__ = "0.0.1"
 __all__ = [
     "Engine",
     "FinishReason",
+    "IncrementalDetokenizer",
     "Request",
+    "RequestOutput",
     "RequestStatus",
     "RequestTooLongError",
     "ScheduledItem",
@@ -16,10 +18,12 @@ __all__ = [
     "TextTokenizer",
     "greedy_generate_text",
     "load_tokenizer",
+    "stream",
 ]
 
 _TOKENIZER_EXPORTS = frozenset({"TextTokenizer", "greedy_generate_text", "load_tokenizer"})
-_SCHEDULER_EXPORTS = frozenset(__all__) - _TOKENIZER_EXPORTS
+_STREAMING_EXPORTS = frozenset({"IncrementalDetokenizer", "RequestOutput", "stream"})
+_SCHEDULER_EXPORTS = frozenset(__all__) - _TOKENIZER_EXPORTS - _STREAMING_EXPORTS
 
 
 def __getattr__(name: str) -> Any:
@@ -30,6 +34,10 @@ def __getattr__(name: str) -> Any:
         from qwift import tokenizer
 
         return getattr(tokenizer, name)
+    if name in _STREAMING_EXPORTS:
+        from qwift import streaming
+
+        return getattr(streaming, name)
     if name in _SCHEDULER_EXPORTS:
         from qwift import scheduler
 
@@ -38,4 +46,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | _TOKENIZER_EXPORTS | _SCHEDULER_EXPORTS)
+    return sorted(set(globals()) | _TOKENIZER_EXPORTS | _SCHEDULER_EXPORTS | _STREAMING_EXPORTS)
