@@ -12,9 +12,23 @@ instead.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+from typing import Any
 
 import numpy as np
+
+# transformers.GenerationConfig defaults for the fields SamplingParams covers.
+# They apply when generation_config.json leaves a field out or sets it to null.
+_HF_DEFAULTS: dict[str, Any] = {
+    "temperature": 1.0,
+    "top_k": 50,
+    "top_p": 1.0,
+    "repetition_penalty": 1.0,
+}
 
 
 @dataclass(frozen=True)
@@ -53,6 +67,51 @@ class SamplingParams:
     @property
     def greedy(self) -> bool:
         return self.temperature == 0
+
+    @classmethod
+    def from_generation_config(cls, gen_cfg: Mapping[str, Any], **overrides: Any) -> SamplingParams:
+        """Build params from a parsed ``generation_config.json`` the way transformers reads it.
+
+        ``do_sample`` false (also its default when missing) means greedy decoding:
+        temperature becomes 0, while ``repetition_penalty`` still applies, as it does
+        in transformers' greedy search. Missing or null fields take transformers'
+        defaults, notably ``top_k=50``, not 0; an explicit ``top_k`` of 0 still
+        disables the filter. Keyword ``overrides`` (any SamplingParams field, e.g.
+        ``seed=0`` or ``temperature=0``) are applied last and win over the file.
+        """
+        if not isinstance(gen_cfg, Mapping):
+            raise TypeError(f"gen_cfg must be a mapping, got {type(gen_cfg).__name__}")
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(set(overrides) - known)
+        if unknown:
+            raise TypeError(f"unknown SamplingParams fields: {', '.join(unknown)}")
+        values = {
+            name: default if gen_cfg.get(name) is None else gen_cfg[name]
+            for name, default in _HF_DEFAULTS.items()
+        }
+        do_sample = gen_cfg.get("do_sample")
+        if do_sample is not None and not isinstance(do_sample, bool):
+            raise ValueError(f"do_sample must be a bool, got {do_sample!r}")
+        if not do_sample:
+            values["temperature"] = 0.0
+        return replace(cls(**values), **overrides)
+
+    @classmethod
+    def from_pretrained(cls, path: str | os.PathLike[str], **overrides: Any) -> SamplingParams:
+        """Read ``generation_config.json`` from a model directory (or the file itself).
+
+        A model directory without the file gives transformers' defaults, i.e.
+        greedy decoding, plus ``overrides``.
+        """
+        path = Path(path)
+        file = path / "generation_config.json" if path.is_dir() else path
+        if path.is_dir() and not file.is_file():
+            return cls.from_generation_config({}, **overrides)
+        with open(file, encoding="utf-8") as f:
+            raw = json.load(f)
+        if not isinstance(raw, dict):
+            raise ValueError(f"{file} must hold a JSON object")
+        return cls.from_generation_config(raw, **overrides)
 
 
 def apply_repetition_penalty(
