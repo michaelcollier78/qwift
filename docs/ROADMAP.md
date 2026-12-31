@@ -20,7 +20,8 @@ are marked *(in review)*.
 - [x] Sampling: temperature, top-k, top-p, repetition penalty, seeds (#9)
 - [x] Paged KV cache (block table, allocator, prefix reuse) (#10)
 - [x] Continuous batching scheduler (prefill/decode mixing, preemption) (#11)
-- [ ] Streaming generation API *(in review)*
+- [x] Streaming generation API (#12)
+- [ ] Sampling defaults from `generation_config.json`, text-level `generate_text()` *(in review)*
 
 ## Phase 3: Speed
 - [ ] Profile the reference path, find the real bottlenecks

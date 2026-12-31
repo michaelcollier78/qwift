@@ -16,12 +16,15 @@ __all__ = [
     "SchedulerConfig",
     "StepOutput",
     "TextTokenizer",
+    "generate_text",
     "greedy_generate_text",
     "load_tokenizer",
     "stream",
 ]
 
-_TOKENIZER_EXPORTS = frozenset({"TextTokenizer", "greedy_generate_text", "load_tokenizer"})
+_TOKENIZER_EXPORTS = frozenset(
+    {"TextTokenizer", "generate_text", "greedy_generate_text", "load_tokenizer"}
+)
 _STREAMING_EXPORTS = frozenset({"IncrementalDetokenizer", "RequestOutput", "stream"})
 _SCHEDULER_EXPORTS = frozenset(__all__) - _TOKENIZER_EXPORTS - _STREAMING_EXPORTS
 

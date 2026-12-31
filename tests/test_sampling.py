@@ -207,3 +207,78 @@ def test_bad_inputs():
     generate(w, cfg, PROMPT, 3, SamplingParams(seed=1), kv_cache=cache)
     with pytest.raises(ValueError, match="empty"):
         generate(w, cfg, PROMPT, 1, SamplingParams(seed=1), kv_cache=cache)
+
+
+# --- generation_config.json -------------------------------------------------
+
+# Shipped generation_config.json of Qwen2.5-7B-Instruct (sampling fields only).
+QWEN25_INSTRUCT = {
+    "do_sample": True,
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "repetition_penalty": 1.05,
+    "eos_token_id": [151645, 151643],
+}
+
+
+def test_from_generation_config_reads_sampling_fields():
+    p = SamplingParams.from_generation_config(QWEN25_INSTRUCT)
+    assert p == SamplingParams(temperature=0.7, top_k=20, top_p=0.8, repetition_penalty=1.05)
+    assert not p.greedy
+
+
+def test_from_generation_config_uses_transformers_defaults():
+    p = SamplingParams.from_generation_config({"do_sample": True})
+    assert p == SamplingParams(temperature=1.0, top_k=50, top_p=1.0, repetition_penalty=1.0)
+    nulls = {"do_sample": True, "temperature": None, "top_k": None, "top_p": None}
+    assert SamplingParams.from_generation_config(nulls) == p
+    # top_k=0 is an explicit "no filter", not a missing value
+    assert SamplingParams.from_generation_config({"do_sample": True, "top_k": 0}).top_k == 0
+
+
+@pytest.mark.parametrize("do_sample", [False, None, "missing"])
+def test_from_generation_config_without_do_sample_is_greedy(do_sample):
+    cfg = {k: v for k, v in QWEN25_INSTRUCT.items() if k != "do_sample"}
+    if do_sample != "missing":
+        cfg["do_sample"] = do_sample
+    p = SamplingParams.from_generation_config(cfg)
+    assert p.greedy
+    # transformers applies the repetition penalty in greedy search too
+    assert p.repetition_penalty == 1.05
+
+
+def test_from_generation_config_overrides_win():
+    p = SamplingParams.from_generation_config(QWEN25_INSTRUCT, seed=3, top_k=0)
+    assert (p.seed, p.top_k, p.temperature) == (3, 0, 0.7)
+    greedy = SamplingParams.from_generation_config(QWEN25_INSTRUCT, temperature=0)
+    assert greedy.greedy
+    sampled = SamplingParams.from_generation_config({}, temperature=0.5)
+    assert sampled.temperature == 0.5 and sampled.top_k == 50
+
+
+def test_from_generation_config_rejects_bad_input():
+    with pytest.raises(TypeError, match="unknown SamplingParams fields: max_new_tokens"):
+        SamplingParams.from_generation_config({}, max_new_tokens=5)
+    with pytest.raises(ValueError, match="do_sample"):
+        SamplingParams.from_generation_config({"do_sample": "yes"})
+    with pytest.raises(ValueError, match="top_p"):
+        SamplingParams.from_generation_config({"do_sample": True, "top_p": 1.5})
+    with pytest.raises(TypeError, match="mapping"):
+        SamplingParams.from_generation_config([("do_sample", True)])
+
+
+def test_from_pretrained_dir_file_and_missing(tmp_path):
+    import json
+
+    assert SamplingParams.from_pretrained(tmp_path) == SamplingParams.from_generation_config({})
+    assert SamplingParams.from_pretrained(tmp_path, seed=1).seed == 1
+    (tmp_path / "generation_config.json").write_text(json.dumps(QWEN25_INSTRUCT))
+    from_dir = SamplingParams.from_pretrained(tmp_path)
+    from_file = SamplingParams.from_pretrained(tmp_path / "generation_config.json")
+    assert from_dir == from_file == SamplingParams.from_generation_config(QWEN25_INSTRUCT)
+    (tmp_path / "bad.json").write_text("[1, 2]")
+    with pytest.raises(ValueError, match="JSON object"):
+        SamplingParams.from_pretrained(tmp_path / "bad.json")
+    with pytest.raises(FileNotFoundError):
+        SamplingParams.from_pretrained(tmp_path / "nope.json")
