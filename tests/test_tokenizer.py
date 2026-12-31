@@ -9,7 +9,12 @@ import pytest
 tokenizers = pytest.importorskip("tokenizers")
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers  # noqa: E402
 
-from qwift.tokenizer import TextTokenizer, greedy_generate_text, load_tokenizer  # noqa: E402
+from qwift.tokenizer import (  # noqa: E402
+    TextTokenizer,
+    generate_text,
+    greedy_generate_text,
+    load_tokenizer,
+)
 
 CORPUS = [
     "hello world",
@@ -176,3 +181,67 @@ def test_greedy_generate_text_end_to_end(model_dir):
     assert text == tok.decode(ids, skip_special_tokens=True)
     with pytest.raises(ValueError, match="no tokens"):
         greedy_generate_text(w, cfg, tok, "", 3)
+
+
+def tiny_model(tok):
+    from test_kv_cache import tiny_weights
+
+    from qwift.config import QwenConfig
+
+    cfg = QwenConfig.from_dict(
+        {
+            "model_type": "qwen3",
+            "vocab_size": tok.vocab_size,
+            "hidden_size": 32,
+            "intermediate_size": 48,
+            "num_hidden_layers": 2,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "head_dim": 16,
+            "max_position_embeddings": 64,
+            "rms_norm_eps": 1e-6,
+            "rope_theta": 10000.0,
+            "tie_word_embeddings": True,
+        }
+    )
+    return tiny_weights(cfg, seed=5), cfg
+
+
+def test_generate_text_greedy_matches_greedy_generate_text(model_dir):
+    from qwift.sampling import SamplingParams
+
+    write_json(model_dir / "generation_config.json", {"eos_token_id": [1, 2]})
+    tok = load_tokenizer(model_dir)
+    w, cfg = tiny_model(tok)
+    expected = greedy_generate_text(w, cfg, tok, "hello world", 8)
+    assert generate_text(w, cfg, tok, "hello world", 8) == expected
+    assert generate_text(w, cfg, tok, "hello world", 8, SamplingParams(temperature=0)) == expected
+    with pytest.raises(ValueError, match="no tokens"):
+        generate_text(w, cfg, tok, "", 3)
+
+
+def test_generate_text_samples_with_checkpoint_defaults(model_dir):
+    from qwift.generate import generate
+    from qwift.sampling import SamplingParams
+
+    write_json(
+        model_dir / "generation_config.json",
+        {"eos_token_id": [1, 2], "do_sample": True, "temperature": 1.5, "top_k": 0},
+    )
+    tok = load_tokenizer(model_dir)
+    w, cfg = tiny_model(tok)
+    params = SamplingParams.from_pretrained(model_dir, seed=11)
+    assert params == SamplingParams(temperature=1.5, top_k=0, seed=11)
+
+    text = generate_text(w, cfg, tok, "hello world", 10, params)
+    ids = generate(w, cfg, tok.encode("hello world"), 10, params, eos_token_id=tok.eos_token_ids)
+    assert text == tok.decode(ids, skip_special_tokens=True)
+    assert generate_text(w, cfg, tok, "hello world", 10, params) == text
+    # Different seeds should not all collapse to one continuation at temperature 1.5.
+    others = {
+        generate_text(
+            w, cfg, tok, "hello world", 10, SamplingParams.from_pretrained(model_dir, seed=s)
+        )
+        for s in range(5)
+    }
+    assert len(others) > 1

@@ -22,7 +22,8 @@ from typing import Any
 import numpy as np
 
 from qwift.config import QwenConfig
-from qwift.generate import greedy_generate
+from qwift.generate import generate, greedy_generate
+from qwift.sampling import SamplingParams
 
 
 def _import_tokenizers():
@@ -168,6 +169,37 @@ def greedy_generate_text(
         cfg,
         prompt_ids,
         max_new_tokens,
+        eos_token_id=tokenizer.eos_token_ids or None,
+    )
+    return tokenizer.decode(out, skip_special_tokens=skip_special_tokens)
+
+
+def generate_text(
+    weights,
+    cfg: QwenConfig,
+    tokenizer: TextTokenizer,
+    prompt: str,
+    max_new_tokens: int,
+    params: SamplingParams | None = None,
+    *,
+    skip_special_tokens: bool = True,
+) -> str:
+    """Encode ``prompt``, run :func:`qwift.generate.generate` under ``params`` with the
+    tokenizer's EOS ids, and decode only the newly generated tokens.
+
+    ``params=None`` is greedy, giving the same text as :func:`greedy_generate_text`.
+    Use :meth:`SamplingParams.from_pretrained` on the model directory to sample
+    with the checkpoint's own generation defaults.
+    """
+    prompt_ids = tokenizer.encode(prompt)
+    if prompt_ids.size == 0:
+        raise ValueError("prompt encodes to no tokens")
+    out = generate(
+        weights,
+        cfg,
+        prompt_ids,
+        max_new_tokens,
+        params,
         eos_token_id=tokenizer.eos_token_ids or None,
     )
     return tokenizer.decode(out, skip_special_tokens=skip_special_tokens)
